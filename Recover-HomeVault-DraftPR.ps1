@@ -59,10 +59,39 @@ try {
     Assert ($state -match '(?m)^IMPLEMENTATION_VALIDATED\s*$') 'Committed state lacks IMPLEMENTATION_VALIDATED checkpoint.'
     Assert ($state -match '(?m)^QA_READY\s*$') 'Committed state lacks QA_READY checkpoint.'
     Assert ($state -match '(?m)^- Local Validation: PASS\s*$') 'Committed task state lacks local validation PASS.'
+    $profileMatches = [regex]::Matches($state, '(?ms)^## Validation Profile\s*\r?\n(?<value>.*?)(?=^## |\z)')
+    Assert ($profileMatches.Count -eq 1 -and $profileMatches[0].Groups['value'].Value.Trim() -ceq 'Full') 'Recovery requires exactly one Full validation profile; CodeOnly cannot publish.'
+    $androidMatches = [regex]::Matches($state, '(?ms)^## Android Build Gate\s*\r?\n(?<value>.*?)(?=^## |\z)')
+    Assert ($androidMatches.Count -eq 1 -and $androidMatches[0].Groups['value'].Value.Trim() -match '^NOT_RUN') 'Committed controller handoff has an unexpected Android build status.'
 
-    $logs = @(Get-ChildItem -LiteralPath $runRoot -Filter "$IssueNumber-*-gate-evidence.log" -File | Sort-Object LastWriteTime -Descending)
-    Assert ($logs.Count -gt 0) 'No local independent-review evidence found; manual recovery only.'
-    $evidence = Get-Content -LiteralPath $logs[0].FullName -Raw
+    # Recovery requires a receipt written by Finish after its final Full APK gate,
+    # QA/security/code reviews and commit verification, but before remote push.
+    $receiptPath = Join-Path $runRoot "$IssueNumber-$head-publication-receipt.json"
+    Assert (Test-Path -LiteralPath $receiptPath -PathType Leaf) 'Commit-bound publication receipt missing; manual review required.'
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    Assert ($receipt.Schema -eq 1 -and $receipt.Issue -eq $IssueNumber -and $receipt.Branch -ceq $branch) 'Publication receipt identity mismatch.'
+    Assert ($receipt.Commit -ceq $head -and $receipt.Parent -ceq $parents[1]) 'Publication receipt does not belong to this commit.'
+    $tree = ((Invoke-GitChecked @('rev-parse','HEAD^{tree}')) | Select-Object -First 1).Trim()
+    Assert ($receipt.Tree -ceq $tree) 'Publication receipt Git tree differs from the committed source.'
+    Assert ($receipt.ValidationProfile -ceq 'Full' -and $receipt.DebugAPK -ceq 'PASS') 'Publication receipt lacks Full debug APK PASS.'
+    Assert ($receipt.QA -ceq 'PASS' -and $receipt.Security -ceq 'PASS' -and $receipt.CodeReview -ceq 'PASS') 'Publication receipt lacks independent review PASS.'
+    Assert ($receipt.ValidationLogName -match "^$IssueNumber-[A-Za-z0-9-]+-validation-[0-9]+\.log$") 'Unsafe validation evidence filename.'
+    Assert ($receipt.ReviewLogName -match "^$IssueNumber-[A-Za-z0-9-]+-gate-evidence\.log$") 'Unsafe review evidence filename.'
+    $validationPath = Join-Path $runRoot $receipt.ValidationLogName
+    $reviewPath = Join-Path $runRoot $receipt.ReviewLogName
+    foreach ($path in @($validationPath,$reviewPath)) {
+        Assert (Test-Path -LiteralPath $path -PathType Leaf) "Receipt evidence file missing: $path"
+        $item = Get-Item -LiteralPath $path -Force
+        Assert (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) 'Receipt evidence cannot be a symlink or reparse point.'
+    }
+    Assert ((Get-FileHash -LiteralPath $validationPath -Algorithm SHA256).Hash -ceq $receipt.ValidationLogSHA256) 'Final validation log hash mismatch.'
+    Assert ((Get-FileHash -LiteralPath $reviewPath -Algorithm SHA256).Hash -ceq $receipt.ReviewLogSHA256) 'Review evidence log hash mismatch.'
+    $validationEvidence = Get-Content -LiteralPath $validationPath -Raw
+    Assert ($validationEvidence -match '(?m)^HOMEVAULT_VALIDATION_GATE: DebugAPK PASS\r?$') 'No successful debug APK gate in bound evidence.'
+    Assert ($validationEvidence -match '(?m)^HOMEVAULT_VALIDATION_COMPLETE: PASS\r?$') 'Bound validation evidence is incomplete.'
+    Assert ($validationEvidence -match "(?m)^GH-$IssueNumber validation .*; profile=Full; DebugAPK=REQUIRED\r?$") 'Validation log profile/issue mismatch.'
+
+    $evidence = Get-Content -LiteralPath $reviewPath -Raw
     foreach ($role in @('qa_automation','security_privacy','code_reviewer')) {
         $pattern = "(?s)===== $role \|[^\r\n]+\| PASS =====(?:(?!=====).)*?HOMEVAULT_GATE_BEGIN\s+ROLE: $role\s+STATUS: PASS\s+UNRESOLVED_SEVERITY: NONE\b"
         Assert ([regex]::IsMatch($evidence,$pattern)) "Missing PASS evidence for $role in latest review evidence log."
@@ -78,8 +107,18 @@ try {
     Assert ($LASTEXITCODE -eq 0 -and $remote.Count -eq 1) 'Pushed remote feature branch not found.'
     $remoteSha = ($remote[0] -split '\s+')[0]
     Assert ($remoteSha -eq $head) 'Remote feature tip differs from local HEAD.'
-    $existing = @(& gh pr list --repo $repo --head $branch --state all --json number,url,state,isDraft,baseRefName | ConvertFrom-Json)
+    $existingJson = (& gh pr list --repo $repo --head $branch --state all --json number,url,state,isDraft,baseRefName | Out-String).Trim()
     Assert ($LASTEXITCODE -eq 0) 'Cannot check existing PRs.'
+    Assert (-not [string]::IsNullOrWhiteSpace($existingJson)) 'GitHub PR query returned no JSON.'
+    # Windows PowerShell 5.1 can wrap ConvertFrom-Json's empty array as one
+    # array-valued pipeline object, so handle [] explicitly before enumeration.
+    Assert ($existingJson -match '^\[') 'GitHub PR query did not return a JSON array.'
+    if ($existingJson -match '^\[\s*\]$') {
+        $existing = @()
+    }
+    else {
+        $existing = @($existingJson | ConvertFrom-Json | Where-Object { $null -ne $_ })
+    }
     if ($existing.Count -gt 0) {
         Assert ($existing.Count -eq 1 -and $existing[0].state -eq 'OPEN' -and $existing[0].isDraft -eq $true -and $existing[0].baseRefName -eq $base) 'Existing PR needs human review.'
         Write-Host "Draft PR already exists: $($existing[0].url). No action needed." -ForegroundColor Green

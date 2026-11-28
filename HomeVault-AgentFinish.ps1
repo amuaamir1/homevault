@@ -523,7 +523,9 @@ function Invoke-Validation {
         & $check.Cmd @($check.Args) 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
         $code = $LASTEXITCODE
         if ($code -ne 0) { return [pscustomobject]@{Passed=$false; Failed=$check.Name; Log=$log} }
+        Add-Content -LiteralPath $log -Encoding UTF8 -Value "HOMEVAULT_VALIDATION_GATE: $($check.Name) PASS"
     }
+    Add-Content -LiteralPath $log -Encoding UTF8 -Value 'HOMEVAULT_VALIDATION_COMPLETE: PASS'
     return [pscustomobject]@{Passed=$true; Failed=''; Log=$log}
 }
 function Assert-ExpectedOrigin {
@@ -729,6 +731,26 @@ $errorTail
     $expectedTree = Assert-StagedPublicationSnapshot $publicationSnapshot
     Invoke-Tool 'git' @('commit','-m',"feat: implement HomeVault GH-$IssueNumber")
     $createdCommit = Assert-CreatedPublicationCommit $publicationSnapshot $expectedTree
+    # Write a commit-bound local receipt before any remote push. If the push succeeds
+    # but PR creation fails, recovery can verify exactly this validated commit.
+    Assert ($ValidationProfile -eq 'Full' -and $validation.Passed) 'Publication receipt requires successful Full validation.'
+    Assert (Test-Path -LiteralPath $result.EvidencePath -PathType Leaf) 'Independent-review evidence log is missing.'
+    Assert (Test-Path -LiteralPath $validation.Log -PathType Leaf) 'Final validation log is missing.'
+    $validationLogText = Get-Content -LiteralPath $validation.Log -Raw
+    Assert ($validationLogText -match '(?m)^HOMEVAULT_VALIDATION_GATE: DebugAPK PASS\r?$') 'Cannot issue recovery receipt without successful debug APK evidence.'
+    Assert ($validationLogText -match '(?m)^HOMEVAULT_VALIDATION_COMPLETE: PASS\r?$') 'Cannot issue recovery receipt without complete validation evidence.'
+    $receipt = [ordered]@{
+        Schema=1; Issue=$IssueNumber; Branch=$branch; Commit=$createdCommit;
+        Parent=$publicationSnapshot.Parent; Tree=$expectedTree;
+        ValidationProfile='Full'; DebugAPK='PASS'; QA='PASS'; Security='PASS'; CodeReview='PASS';
+        ValidationLogName=[System.IO.Path]::GetFileName($validation.Log);
+        ValidationLogSHA256=(Get-FileHash -LiteralPath $validation.Log -Algorithm SHA256).Hash;
+        ReviewLogName=[System.IO.Path]::GetFileName($result.EvidencePath);
+        ReviewLogSHA256=(Get-FileHash -LiteralPath $result.EvidencePath -Algorithm SHA256).Hash
+    }
+    $receiptPath = Join-Path $LogRoot "$IssueNumber-$createdCommit-publication-receipt.json"
+    Assert (-not (Test-Path -LiteralPath $receiptPath)) 'Publication receipt already exists; refusing to overwrite evidence.'
+    Set-Content -LiteralPath $receiptPath -Value ($receipt | ConvertTo-Json -Compress) -Encoding UTF8
     $headBeforePush = (Get-GitLines @('rev-parse','HEAD') | Select-Object -First 1).Trim()
     Assert ($headBeforePush -eq $createdCommit) 'HEAD changed after commit verification; push is blocked.'
     [void](Assert-ExpectedOrigin)
