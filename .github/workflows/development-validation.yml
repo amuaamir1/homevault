@@ -76,7 +76,7 @@ jobs:
           java -version
 
       - name: Resolve dependencies without upgrades
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Verify deterministic lockfile
         run: python3 scripts/ci/homevault_ci.py validate-lock

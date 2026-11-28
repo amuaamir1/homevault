@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateRange(1,999999)][int]$IssueNumber,
     [ValidateSet('Audit','Run')][string]$Mode = 'Audit',
     [switch]$PublishDraftPR,
+    [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full',
     [ValidateRange(0,3)][int]$MaxRepairs = 2
 )
 
@@ -135,6 +136,9 @@ function Get-ValidatedTaskState([string]$branch) {
     Assert ((Get-StateSection $text 'Status') -eq 'IMPLEMENTATION_VALIDATED') 'Task state is not exactly IMPLEMENTATION_VALIDATED.'
     Assert ((Get-StateSection $text 'Stage') -eq 'QA_READY') 'Task state is not exactly at QA_READY.'
     Assert ((Get-StateSection $text 'Branch') -eq $branch) 'Task-state branch does not exactly match the current branch.'
+    $stateProfile = Get-StateSection $text 'Validation Profile'
+    Assert ($stateProfile -eq $ValidationProfile) "Task-state validation profile '$stateProfile' does not match requested '$ValidationProfile'."
+    Assert ((Get-StateSection $text 'Android Build Gate') -match '^NOT_RUN') 'Original controller must explicitly record that the Android build gate was not run.'
     Assert ((Get-StateSection $text 'Current Owner') -eq 'qa_automation') 'Task-state current owner is not exactly qa_automation.'
     Assert-PassHandoffSection $text 'Planning Reconciliation'
     Assert-PassHandoffSection $text 'Implementation Handoff'
@@ -503,15 +507,17 @@ function Invoke-Validation {
     $script:ValidationRun++
     $checks = @(
         @{Name='SourceSafety'; Cmd='python'; Args=@('scripts/ci/homevault_ci.py','validate-source')},
-        @{Name='FlutterPubGet'; Cmd='flutter'; Args=@('pub','get')},
+        @{Name='FlutterPubGet'; Cmd='flutter'; Args=@('pub','get','--enforce-lockfile')},
         @{Name='Lockfile'; Cmd='python'; Args=@('scripts/ci/homevault_ci.py','validate-lock')},
         @{Name='Format'; Cmd='dart'; Args=@('format','--output=none','--set-exit-if-changed','lib','test')},
         @{Name='Analyze'; Cmd='flutter'; Args=@('analyze')},
-        @{Name='Tests'; Cmd='flutter'; Args=@('test','--concurrency=1')},
-        @{Name='DebugAPK'; Cmd='flutter'; Args=@('build','apk','--debug')}
+        @{Name='Tests'; Cmd='flutter'; Args=@('test','--concurrency=1')}
     )
+    if ($ValidationProfile -eq 'Full') {
+        $checks += @{Name='DebugAPK'; Cmd='flutter'; Args=@('build','apk','--debug')}
+    }
     $log = Join-Path $LogRoot "$IssueNumber-$RunStamp-validation-$script:ValidationRun.log"
-    Set-Content -LiteralPath $log -Value "GH-$IssueNumber validation $(Get-Date -Format o)" -Encoding UTF8
+    Set-Content -LiteralPath $log -Value "GH-$IssueNumber validation $(Get-Date -Format o); profile=$ValidationProfile; DebugAPK=$(if ($ValidationProfile -eq 'Full') { 'REQUIRED' } else { 'NOT RUN - BLOCKED FOR PUBLICATION' })" -Encoding UTF8
     foreach ($check in $checks) {
         Write-Host "Validating: $($check.Name)" -ForegroundColor Cyan
         & $check.Cmd @($check.Args) 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
@@ -622,10 +628,20 @@ try {
         $ownsLockMetadata = $true
     }
     Assert (-not ($PublishDraftPR -and $Mode -ne 'Run')) '-PublishDraftPR requires -Mode Run.'
+    Assert (-not ($PublishDraftPR -and $ValidationProfile -eq 'CodeOnly')) 'CodeOnly validation never authorizes a commit, push, or PR. Full Android validation is required.'
     Assert (Test-Path -LiteralPath 'AGENTS.md' -PathType Leaf) 'Run from the HomeVault repository root.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentController.ps1' -PathType Leaf) 'Original controller not found.'
     Assert (Test-Path -LiteralPath $TaskState -PathType Leaf) "Task state $TaskState missing; original controller must run first."
     Assert (Test-Path -LiteralPath 'lib/firebase_options.dart' -PathType Leaf) 'Local dev Firebase config missing. Stop.'
+    $firebaseSource = Get-Content -LiteralPath 'lib/firebase_options.dart' -Raw
+    $analysisOnlyStub = $firebaseSource.Contains('HOMEVAULT ANALYSIS-ONLY STUB')
+    Assert (-not ($ValidationProfile -eq 'Full' -and $analysisOnlyStub)) 'Analysis-only Firebase stub cannot satisfy the full Android build gate.'
+    if ($ValidationProfile -eq 'CodeOnly') {
+        Assert ($analysisOnlyStub) 'CodeOnly profile requires the explicit non-runnable analysis-only Firebase stub.'
+        & git check-ignore --quiet -- lib/firebase_options.dart
+        Assert ($LASTEXITCODE -eq 0) 'CodeOnly Firebase stub must be Git-ignored.'
+        Write-Warning 'CODE-ONLY VALIDATION: Debug APK is NOT RUN. No publication is authorized.'
+    }
     Assert ($null -ne (Get-Command git -ErrorAction SilentlyContinue)) 'git unavailable'
     if ($Mode -eq 'Run') {
         foreach ($program in @('codex','gh','flutter','dart','python')) { Assert ($null -ne (Get-Command $program -ErrorAction SilentlyContinue)) "$program unavailable" }
@@ -697,7 +713,11 @@ $errorTail
     $source = @(Assert-AllowedChanges $task.DeclaredPaths)
     Assert ($source.Count -gt 0) 'No source modifications remain.'
     if (-not $PublishDraftPR) {
-        Write-Host 'ALL LOCAL GATES PASSED. GitHub publication was not authorized; no commit, push, or PR was created.' -ForegroundColor Green
+        if ($ValidationProfile -eq 'CodeOnly') {
+            Write-Host 'CODE-ONLY GATES PASSED. Android build was NOT RUN and publication remains BLOCKED.' -ForegroundColor Yellow
+        } else {
+            Write-Host 'ALL LOCAL GATES PASSED. GitHub publication was not authorized; no commit, push, or PR was created.' -ForegroundColor Green
+        }
         exit 0
     }
     $publishPaths = @(Get-ChangedPaths)

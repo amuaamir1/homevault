@@ -6,6 +6,7 @@ param(
     [switch]$EnableGitHubPublication,
     [switch]$RecoverValidatedBranch,
     [switch]$EnableGitHubWrites,
+    [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full',
     [ValidateRange(0,3)][int]$MaxRepairs = 2
 )
 
@@ -87,6 +88,7 @@ try {
 
     Assert (-not $EnableGitHubWrites) '-EnableGitHubWrites is intentionally rejected because it combines local implementation and remote publication. Use -EnableLocalImplementation and, separately, -EnableGitHubPublication.'
     Assert (-not ($EnableGitHubPublication -and -not $EnableLocalImplementation)) '-EnableGitHubPublication also requires explicit -EnableLocalImplementation.'
+    Assert (-not ($EnableGitHubPublication -and $ValidationProfile -eq 'CodeOnly')) 'CodeOnly never authorizes GitHub publication; use the Full profile after Android validation.'
     Assert (-not ($RecoverValidatedBranch -and -not $EnableLocalImplementation)) '-RecoverValidatedBranch requires explicit -EnableLocalImplementation because a validation repair may write approved local files.'
     Assert (Test-Path -LiteralPath 'AGENTS.md' -PathType Leaf) 'AGENTS.md was not found.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentController.ps1' -PathType Leaf) 'Original controller was not found.'
@@ -131,15 +133,15 @@ try {
 
     if ($RecoverValidatedBranch) {
         Write-Host 'RECOVERY: validating the existing IMPLEMENTATION_VALIDATED handoff; implementation will not be replayed.' -ForegroundColor Cyan
-        Run-Finish @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentFinish.ps1",'-IssueNumber',"$IssueNumber",'-Mode','Audit','-MaxRepairs',"$MaxRepairs")
+        Run-Finish @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentFinish.ps1",'-IssueNumber',"$IssueNumber",'-Mode','Audit','-MaxRepairs',"$MaxRepairs",'-ValidationProfile',"$ValidationProfile")
     }
     else {
-        Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation')
+        Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation','-ValidationProfile',"$ValidationProfile")
     }
 
     $finishArguments = @(
         '-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentFinish.ps1",
-        '-IssueNumber',"$IssueNumber",'-Mode','Run','-MaxRepairs',"$MaxRepairs"
+        '-IssueNumber',"$IssueNumber",'-Mode','Run','-MaxRepairs',"$MaxRepairs",'-ValidationProfile',"$ValidationProfile"
     )
     if ($EnableGitHubPublication) { $finishArguments += '-PublishDraftPR' }
     Run-Finish $finishArguments
