@@ -4,7 +4,8 @@ param(
     [int]$IssueNumber = 0,
     [switch]$RunOrchestrator,
     [switch]$RunPlanningChain,
-    [switch]$RunImplementation
+    [switch]$RunImplementation,
+    [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -3153,6 +3154,22 @@ if (-not (Test-Path '.\lib\firebase_options.dart')) {
         -Message 'lib/firebase_options.dart is not available locally. Restore the normal gitignored development Firebase configuration before rerunning validation.'
 }
 
+$firebaseSource = Get-Content -LiteralPath '.\lib\firebase_options.dart' -Raw
+$analysisOnlyStub = $firebaseSource.Contains('HOMEVAULT ANALYSIS-ONLY STUB')
+if ($ValidationProfile -eq 'Full' -and $analysisOnlyStub) {
+    Stop-LocalValidation -Step 'Firebase configuration preflight' -Message 'Full profile rejects the analysis-only Firebase stub. Configure approved development Firebase credentials.'
+}
+if ($ValidationProfile -eq 'CodeOnly') {
+    if (-not $analysisOnlyStub) {
+        Stop-LocalValidation -Step 'Firebase configuration preflight' -Message 'CodeOnly requires the explicitly marked analysis-only Firebase stub.'
+    }
+    & git check-ignore --quiet -- lib/firebase_options.dart
+    if ($LASTEXITCODE -ne 0) {
+        Stop-LocalValidation -Step 'Firebase configuration preflight' -Message 'CodeOnly stub must be Git-ignored.'
+    }
+    Write-Warning 'CODE-ONLY: Debug APK is NOT RUN; publication is not authorized.'
+}
+
 #
 # 1. Repository source-safety gate.
 #
@@ -3180,13 +3197,14 @@ $pubGetExit = Invoke-LocalValidationCommand `
     -Executable $flutterTool.Source `
     -Arguments @(
         'pub',
-        'get'
+        'get',
+        '--enforce-lockfile'
     )
 
 if ($pubGetExit -ne 0) {
     Stop-LocalValidation `
         -Step 'Dependency resolution' `
-        -Message "flutter pub get exited with code $pubGetExit."
+        -Message "flutter pub get --enforce-lockfile exited with code $pubGetExit."
 }
 
 #
@@ -3382,6 +3400,14 @@ QA_READY
 ## Branch
 
 $taskBranch
+
+## Validation Profile
+
+$ValidationProfile
+
+## Android Build Gate
+
+NOT_RUN (original controller delegates debug APK validation to finish controller)
 
 ## Gates
 
