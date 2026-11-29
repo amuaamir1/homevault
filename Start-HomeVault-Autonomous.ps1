@@ -5,6 +5,7 @@ param(
     [switch]$EnableLocalImplementation,
     [switch]$EnableGitHubPublication,
     [switch]$RecoverValidatedBranch,
+    [switch]$ResumeTask,
     [switch]$EnableGitHubWrites,
     [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full',
     [ValidateRange(0,3)][int]$MaxRepairs = 2
@@ -90,6 +91,10 @@ try {
     Assert (-not ($EnableGitHubPublication -and -not $EnableLocalImplementation)) '-EnableGitHubPublication also requires explicit -EnableLocalImplementation.'
     Assert (-not ($EnableGitHubPublication -and $ValidationProfile -eq 'CodeOnly')) 'CodeOnly never authorizes GitHub publication; use the Full profile after Android validation.'
     Assert (-not ($RecoverValidatedBranch -and -not $EnableLocalImplementation)) '-RecoverValidatedBranch requires explicit -EnableLocalImplementation because a validation repair may write approved local files.'
+    Assert (-not ($ResumeTask -and -not $EnableLocalImplementation)) '-ResumeTask requires explicit -EnableLocalImplementation.'
+    Assert (-not ($ResumeTask -and $RecoverValidatedBranch)) 'Planning resume and validated-branch recovery are separate operations.'
+    Assert (-not ($ResumeTask -and $EnableGitHubPublication)) 'Planning resume cannot publish; run a separately authorized Full publication after independent validation.'
+    Assert (-not ($ResumeTask -and $ValidationProfile -ne 'CodeOnly')) 'V2.2.2 planning resume is restricted to CodeOnly.'
     Assert (Test-Path -LiteralPath 'AGENTS.md' -PathType Leaf) 'AGENTS.md was not found.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentController.ps1' -PathType Leaf) 'Original controller was not found.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentFinish.ps1' -PathType Leaf) 'Finish controller was not found.'
@@ -109,6 +114,13 @@ try {
         Assert ($IssueNumber -gt 0) 'Recovery requires an explicit -IssueNumber.'
         Assert ($branch -match "^ai/issue-$IssueNumber-") "Recovery branch '$branch' does not match GH-$IssueNumber."
         Assert ($branch -ne $base) 'Recovery cannot run on the integration branch.'
+    }
+    elseif ($ResumeTask) {
+        Assert ($IssueNumber -gt 0) 'Planning resume requires an explicit -IssueNumber.'
+        Assert ($branch -match "^ai/issue-$IssueNumber-[a-z0-9][a-z0-9-]*$") 'Planning resume requires the exact issue feature branch.'
+        $expectedStatus = "?? .agent-state/tasks/GH-$IssueNumber.md"
+        $status = @(& git status --porcelain=v1 --untracked-files=all)
+        Assert ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq $expectedStatus) 'Planning resume requires only the untracked issue state file; inspect unexpected changes manually.'
     }
     else {
         Assert ($branch -eq $base) "New implementation must start from $base; currently '$branch'."
@@ -131,11 +143,16 @@ try {
         exit 0
     }
 
+    if ($ResumeTask) {
+        Write-Host 'RESUME: CodeOnly requirements-stage task. Rechecking orchestration; no branch or issue claim will be repeated.' -ForegroundColor Cyan
+        Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation','-ValidationProfile','CodeOnly','-ResumeTask')
+    }
+
     if ($RecoverValidatedBranch) {
         Write-Host 'RECOVERY: validating the existing IMPLEMENTATION_VALIDATED handoff; implementation will not be replayed.' -ForegroundColor Cyan
         Run-Finish @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentFinish.ps1",'-IssueNumber',"$IssueNumber",'-Mode','Audit','-MaxRepairs',"$MaxRepairs",'-ValidationProfile',"$ValidationProfile")
     }
-    else {
+    elseif (-not $ResumeTask) {
         Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation','-ValidationProfile',"$ValidationProfile")
     }
 
