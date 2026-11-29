@@ -55,7 +55,9 @@ jobs:
             'scripts/ci/Test-HomeVault-Recovery-V221.ps1',
             'scripts/ci/Test-HomeVault-PlanningResume-V222.ps1',
             'scripts/ci/Test-HomeVault-ResumeDispatch-V222.ps1',
-            'scripts/ci/Test-HomeVault-OrchestrationResume-V222.ps1'
+            'scripts/ci/Test-HomeVault-OrchestrationResume-V222.ps1',
+            'scripts/ci/Recover-HomeVault-ValidationBlocked-V223.ps1',
+            'scripts/ci/Test-HomeVault-ValidationRecovery-V223.ps1'
           )
           foreach ($file in $files) {
             $tokens = $null
@@ -99,6 +101,12 @@ jobs:
         run: |
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-OrchestrationResume-V222.ps1
           if ($LASTEXITCODE -ne 0) { throw 'V2.2.2 orchestration resume tests failed.' }
+
+      - name: V2.2.3 offline validation recovery tests
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-ValidationRecovery-V223.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'V2.2.3 offline validation recovery tests failed.' }
 
   validate:
     name: Analyze and test
