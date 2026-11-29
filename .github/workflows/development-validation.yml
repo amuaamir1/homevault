@@ -52,7 +52,10 @@ jobs:
             'HomeVault-AgentFinish.ps1',
             'Start-HomeVault-Autonomous.ps1',
             'Recover-HomeVault-DraftPR.ps1',
-            'scripts/ci/Test-HomeVault-Recovery-V221.ps1'
+            'scripts/ci/Test-HomeVault-Recovery-V221.ps1',
+            'scripts/ci/Test-HomeVault-PlanningResume-V222.ps1',
+            'scripts/ci/Test-HomeVault-ResumeDispatch-V222.ps1',
+            'scripts/ci/Test-HomeVault-OrchestrationResume-V222.ps1'
           )
           foreach ($file in $files) {
             $tokens = $null
@@ -78,6 +81,24 @@ jobs:
         run: |
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-Recovery-V221.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Offline recovery behavioral tests failed.' }
+
+      - name: V2.2.2 planning recovery security tests
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-PlanningResume-V222.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'V2.2.2 planning recovery security tests failed.' }
+
+      - name: V2.2.2 offline resume dispatch tests
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-ResumeDispatch-V222.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'V2.2.2 resume dispatch tests failed.' }
+
+      - name: V2.2.2 offline orchestration resume tests
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ci/Test-HomeVault-OrchestrationResume-V222.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'V2.2.2 orchestration resume tests failed.' }
 
   validate:
     name: Analyze and test

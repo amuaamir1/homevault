@@ -5,6 +5,7 @@ param(
     [switch]$RunOrchestrator,
     [switch]$RunPlanningChain,
     [switch]$RunImplementation,
+    [switch]$ResumeTask,
     [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full'
 )
 
@@ -89,7 +90,11 @@ $currentBranch = (& git branch --show-current).Trim()
 
 Write-Host "Current branch: $currentBranch"
 
-if (-not $DryRun -and $currentBranch -ne $DevelopmentBranch) {
+if ($ResumeTask -and ($DryRun -or -not $RunImplementation -or $ValidationProfile -ne 'CodeOnly' -or $IssueNumber -le 0)) {
+    Fail 'V2.2.2 planning resume requires -RunImplementation -ValidationProfile CodeOnly and an explicit -IssueNumber; dry-run resume is unsupported.'
+}
+
+if (-not $DryRun -and -not $ResumeTask -and $currentBranch -ne $DevelopmentBranch) {
     Fail "Controller execution must start from $DevelopmentBranch."
 }
 
@@ -114,6 +119,15 @@ if ($DryRun) {
 }
 else {
     $blockingStatus = $statusLines
+}
+
+if ($ResumeTask) {
+    $expectedStatus = "?? .agent-state/tasks/GH-$IssueNumber.md"
+    $strictStatus = @(& git status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0 -or $strictStatus.Count -ne 1 -or $strictStatus[0] -cne $expectedStatus) {
+        Fail 'Resume requires exactly one untracked task-state file and no other source or index changes.'
+    }
+    $blockingStatus = @()
 }
 
 if ($blockingStatus.Count -gt 0) {
@@ -201,8 +215,11 @@ if ($IssueNumber -gt 0) {
         Fail "GH-$IssueNumber does not have label ai-agent-task."
     }
 
-    if ($labelNames -notcontains 'needs-orchestration') {
+    if (-not $ResumeTask -and $labelNames -notcontains 'needs-orchestration') {
         Fail "GH-$IssueNumber does not have label needs-orchestration."
+    }
+    if ($ResumeTask -and ($labelNames -notcontains 'agent-in-progress' -or $labelNames -contains 'needs-orchestration')) {
+        Fail 'Resume requires an already-claimed issue with agent-in-progress and without needs-orchestration.'
     }
 
     $issues = @($explicitIssue)
@@ -293,6 +310,56 @@ if ($DryRun) {
 # Live task preparation
 #
 
+if ($ResumeTask) {
+    Section 'Verify Interrupted Requirements Task'
+    if ($currentBranch -cne $taskBranch) { Fail 'Current branch does not match the exact issue-derived branch.' }
+    $stateItem = Get-Item -LiteralPath $taskStatePath -Force -ErrorAction Stop
+    if ($stateItem.PSIsContainer -or ($stateItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail 'Task state is not a regular file.' }
+    if ($stateItem.Length -gt 65536 -or $stateItem.Length -eq 0) { Fail 'Task state size is invalid.' }
+    $stateText = Get-Content -LiteralPath $taskStatePath -Raw
+    $requiredFields = @(
+        ('(?m)^# GH-' + $IssueNumber + '\s*$'),
+        ('(?m)^- Number: ' + $IssueNumber + '\s*$'),
+        ('(?m)^- Title: ' + [regex]::Escape($selected.title) + '\s*$'),
+        ('(?m)^- URL: https://github\.com/amuaamir1/homevault/issues/' + $IssueNumber + '\s*$'),
+        '(?m)^## Status\r?\n\s*PLANNING\s*$',
+        '(?m)^## Stage\r?\n\s*REQUIREMENTS\s*$',
+        ('(?m)^## Branch\r?\n\s*' + [regex]::Escape($taskBranch) + '\s*$'),
+        '(?m)^- Orchestration: PASS\s*$',
+        '(?m)^- Requirements: NOT_RUN\s*$',
+        '(?m)^## Current Owner\r?\n\s*product_requirements\s*$'
+    )
+    foreach ($pattern in $requiredFields) {
+        if ([regex]::Matches($stateText, $pattern).Count -ne 1) { Fail 'Interrupted requirements state is missing, duplicated, or inconsistent.' }
+    }
+    # Reject additional or contradictory copies of fields even if one matches.
+    foreach ($field in @('Number','Title','URL','Orchestration','Requirements','UX','Architecture','Implementation','QA','Security','Code Review','Release Readiness','Human Review')) {
+        if ([regex]::Matches($stateText, '(?m)^- ' + [regex]::Escape($field) + ':').Count -ne 1) {
+            Fail "Resume state field is missing or duplicated: $field"
+        }
+    }
+    foreach ($gate in @('UX','Architecture','Implementation','QA','Security','Code Review','Release Readiness','Human Review')) {
+        if (-not [regex]::IsMatch($stateText, '(?m)^- ' + [regex]::Escape($gate) + ': NOT_RUN\s*$')) {
+            Fail "Resume cannot replay a task with an advanced $gate gate."
+        }
+    }
+    if ($stateText -match '(?m)^- (Orchestration|Requirements|UX|Architecture|Implementation|QA|Security|Code Review|Release Readiness|Human Review): (?!PASS|NOT_RUN|BLOCKED|NEEDS_HUMAN)') {
+        Fail 'Task state contains an unexpected gate value.'
+    }
+    if ([regex]::Matches($stateText, '(?m)^## (Status|Stage|Branch|Gates|Current Owner)\s*$').Count -ne 5) {
+        Fail 'Task state has duplicate or missing structural headings.'
+    }
+    & git fetch origin $DevelopmentBranch
+    if ($LASTEXITCODE -ne 0) { Fail 'Cannot verify integration branch for resume.' }
+    $baseHead = (& git rev-parse "origin/$DevelopmentBranch" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $baseHead -notmatch '^[0-9a-f]{40}$') { Fail 'Cannot resolve current integration HEAD.' }
+    $taskHead = (& git rev-parse HEAD | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $taskHead -notmatch '^[0-9a-f]{40}$' -or $baseHead -cne $taskHead) { Fail 'Resume requires an uncommitted task branch at the current integration HEAD.' }
+    $remoteTask = (& git ls-remote --heads origin $taskBranch | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $remoteTask) { Fail 'Resume refuses a published issue branch.' }
+    Write-Host 'Resume preflight passed. Re-running read-only orchestration to replace untrusted prior evidence.' -ForegroundColor Yellow
+}
+else {
 Section "Verify Development Branch"
 
 & git fetch origin $DevelopmentBranch
@@ -470,6 +537,7 @@ Write-Host "No Codex agent was started."
 Write-Host "No commit was created."
 Write-Host "No push was performed."
 Write-Host "No pull request was created."
+}
 
 #
 # Phase 3 - Optional read-only app_orchestrator
@@ -860,6 +928,12 @@ $allowedOwners = @(
 
 if ($allowedOwners -notcontains $nextOwner) {
     Fail "Unsupported NEXT_OWNER returned by orchestrator: $nextOwner"
+}
+
+# An interrupted REQUIREMENTS task cannot silently resume into another stage.
+# Do not advance or overwrite its state on a divergent orchestrator handoff.
+if ($ResumeTask -and ($orchestrationStatus -ne 'PASS' -or $nextOwner -cne 'product_requirements')) {
+    Fail 'Requirements resume requires a PASS orchestrator handoff to product_requirements.'
 }
 
 #

@@ -93,6 +93,47 @@ class ControllerValidationContract(unittest.TestCase):
         self.assertIn("if ($existingJson -match '^\\[\\s*\\]$')", self.recovery)
         self.assertIn('$existing = @()', self.recovery)
 
+    def test_v222_resume_is_explicit_and_code_only(self):
+        self.assertIn('[switch]$ResumeTask', self.launcher)
+        self.assertIn('[switch]$ResumeTask', self.controller)
+        self.assertIn('$ResumeTask -and $EnableGitHubPublication', self.launcher)
+        self.assertIn("$ResumeTask -and $ValidationProfile -ne 'CodeOnly'", self.launcher)
+        self.assertIn('$ResumeTask -and $RecoverValidatedBranch', self.launcher)
+        self.assertIn("'-ResumeTask'", self.launcher)
+        self.assertIn("$ResumeTask -and ($DryRun -or -not $RunImplementation", self.controller)
+
+    def test_v222_resume_rejects_ambiguous_or_published_state(self):
+        self.assertIn("('(?m)^# GH-' + $IssueNumber + '\\s*$')", self.controller)
+        self.assertIn("('(?m)^- Title: ' + [regex]::Escape($selected.title) + '\\s*$')", self.controller)
+        self.assertIn("('(?m)^## Branch\\r?\\n\\s*' + [regex]::Escape($taskBranch) + '\\s*$')", self.controller)
+        for required in (
+            'strictStatus.Count -ne 1',
+            'exactly one untracked task-state file',
+            'Task state is not a regular file',
+            'Task state size is invalid',
+            'Orchestration: PASS',
+            'Requirements: NOT_RUN',
+            'product_requirements',
+            'Current branch does not match',
+            'agent-in-progress',
+            'Resume refuses a published issue branch',
+            'Resume requires an uncommitted task branch',
+        ):
+            self.assertIn(required, self.controller)
+
+    def test_v222_resume_rechecks_orchestration_without_claiming_again(self):
+        self.assertIn('Re-running read-only orchestration', self.controller)
+        self.assertLess(self.controller.index("if ($ResumeTask) {\n    Section 'Verify Interrupted Requirements Task'"),
+                        self.controller.index('Section "Claim GitHub Issue"'))
+        self.assertIn('else {\nSection "Verify Development Branch"', self.controller)
+        self.assertIn('No pull request was created."\n}', self.controller)
+
+    def test_v222_resume_rejects_duplicate_fields_and_git_resolution_errors(self):
+        self.assertIn("Resume state field is missing or duplicated: $field", self.controller)
+        self.assertIn("[regex]::Matches($stateText, $pattern).Count -ne 1", self.controller)
+        self.assertIn("Cannot resolve current integration HEAD.", self.controller)
+        self.assertIn("$taskHead -notmatch '^[0-9a-f]{40}$'", self.controller)
+
 
 if __name__ == "__main__":
     unittest.main()
