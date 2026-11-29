@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $launcherText = (Get-Content -LiteralPath (Join-Path $root 'Start-HomeVault-Autonomous.ps1') -Raw) -replace "`r`n", "`n"
 
-$beginMarker = "    if (`$ResumeTask) {`n        Write-Host 'RESUME: CodeOnly requirements-stage task."
+$beginMarker = "    if (`$RecoverBlockedValidation) {`n        Write-Host 'RECOVERY: independently revalidating blocked CodeOnly implementation;"
 $endMarker = "`n    `$finalBranch = Get-GitBranch"
 $begin = $launcherText.IndexOf($beginMarker, [StringComparison]::Ordinal)
 $end = $launcherText.IndexOf($endMarker, [StringComparison]::Ordinal)
@@ -29,6 +29,7 @@ $guardBlock = [scriptblock]::Create($guardLines -join "`n")
 $IssueNumber = 91
 $root = 'C:\Offline-HomeVault-Fixture'
 $ResumeTask = $true
+$RecoverBlockedValidation = $false
 $RecoverValidatedBranch = $false
 $EnableLocalImplementation = $true
 $EnableGitHubPublication = $false

@@ -5,6 +5,7 @@ param(
     [switch]$EnableLocalImplementation,
     [switch]$EnableGitHubPublication,
     [switch]$RecoverValidatedBranch,
+    [switch]$RecoverBlockedValidation,
     [switch]$ResumeTask,
     [switch]$EnableGitHubWrites,
     [ValidateSet('Full','CodeOnly')][string]$ValidationProfile = 'Full',
@@ -95,6 +96,10 @@ try {
     Assert (-not ($ResumeTask -and $RecoverValidatedBranch)) 'Planning resume and validated-branch recovery are separate operations.'
     Assert (-not ($ResumeTask -and $EnableGitHubPublication)) 'Planning resume cannot publish; run a separately authorized Full publication after independent validation.'
     Assert (-not ($ResumeTask -and $ValidationProfile -ne 'CodeOnly')) 'V2.2.2 planning resume is restricted to CodeOnly.'
+    Assert (-not ($RecoverBlockedValidation -and -not $EnableLocalImplementation)) 'Blocked validation recovery requires explicit local implementation authorization.'
+    Assert (-not ($RecoverBlockedValidation -and ($ResumeTask -or $RecoverValidatedBranch))) 'Blocked validation recovery is distinct from planning resume and validated-branch recovery.'
+    Assert (-not ($RecoverBlockedValidation -and ($EnableGitHubPublication -or $EnableGitHubWrites))) 'Blocked validation recovery never authorizes GitHub publication.'
+    Assert (-not ($RecoverBlockedValidation -and $ValidationProfile -ne 'CodeOnly')) 'Blocked validation recovery is CodeOnly only.'
     Assert (Test-Path -LiteralPath 'AGENTS.md' -PathType Leaf) 'AGENTS.md was not found.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentController.ps1' -PathType Leaf) 'Original controller was not found.'
     Assert (Test-Path -LiteralPath 'HomeVault-AgentFinish.ps1' -PathType Leaf) 'Finish controller was not found.'
@@ -107,8 +112,14 @@ try {
     if (-not $EnableLocalImplementation) {
         Write-Host 'PREVIEW ONLY: no implementation agents, validation repairs, commits, pushes, PRs, merges, checkouts, or deployments will run.' -ForegroundColor Green
         Assert (-not $RecoverValidatedBranch) 'Recovery is not a preview operation.'
+        Assert (-not $RecoverBlockedValidation) 'Recovery is not a preview operation.'
         Assert ($branch -eq $base) "Preview must start from $base; currently '$branch'."
         Assert-CleanWorktree
+    }
+    elseif ($RecoverBlockedValidation) {
+        Assert ($IssueNumber -gt 0) 'Blocked validation recovery requires an explicit issue number.'
+        Assert ($branch -match "^ai/issue-$IssueNumber-[a-z0-9][a-z0-9-]*$") 'Blocked validation recovery requires the exact issue feature branch.'
+        Assert (Test-Path -LiteralPath "scripts/ci/Recover-HomeVault-ValidationBlocked-V223.ps1" -PathType Leaf) 'Blocked validation recovery script is unavailable.'
     }
     elseif ($RecoverValidatedBranch) {
         Assert ($IssueNumber -gt 0) 'Recovery requires an explicit -IssueNumber.'
@@ -143,7 +154,11 @@ try {
         exit 0
     }
 
-    if ($ResumeTask) {
+    if ($RecoverBlockedValidation) {
+        Write-Host 'RECOVERY: independently revalidating blocked CodeOnly implementation; no developer agent will run.' -ForegroundColor Cyan
+        Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\scripts\ci\Recover-HomeVault-ValidationBlocked-V223.ps1",'-IssueNumber',"$IssueNumber",'-AuthorizeRecovery')
+    }
+    elseif ($ResumeTask) {
         Write-Host 'RESUME: CodeOnly requirements-stage task. Rechecking orchestration; no branch or issue claim will be repeated.' -ForegroundColor Cyan
         Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation','-ValidationProfile','CodeOnly','-ResumeTask')
     }
@@ -152,7 +167,7 @@ try {
         Write-Host 'RECOVERY: validating the existing IMPLEMENTATION_VALIDATED handoff; implementation will not be replayed.' -ForegroundColor Cyan
         Run-Finish @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentFinish.ps1",'-IssueNumber',"$IssueNumber",'-Mode','Audit','-MaxRepairs',"$MaxRepairs",'-ValidationProfile',"$ValidationProfile")
     }
-    elseif (-not $ResumeTask) {
+    elseif (-not $ResumeTask -and -not $RecoverBlockedValidation) {
         Run 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$root\HomeVault-AgentController.ps1",'-IssueNumber',"$IssueNumber",'-RunImplementation','-ValidationProfile',"$ValidationProfile")
     }
 
