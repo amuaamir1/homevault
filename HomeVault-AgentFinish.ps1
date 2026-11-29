@@ -453,9 +453,42 @@ EXACT_NEXT_ACTION: exact next owner action
 HOMEVAULT_GATE_END
 "@
     Write-Host "Starting $role ($sandbox)" -ForegroundColor Cyan
-    $prompt | & codex exec --sandbox $sandbox --output-last-message $finalPath - 2>&1 | Tee-Object -FilePath $logPath | Out-Host
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) { throw "$role Codex process failed; see $logPath" }
+
+    # Use the Windows CMD executable explicitly.
+    # PowerShell may otherwise resolve codex to codex.ps1,
+    # which can be blocked by Windows execution policy.
+    $codexCommand = Get-Command 'codex.cmd' -CommandType Application -ErrorAction Stop
+    Assert ($null -ne $codexCommand) 'Codex CLI executable is unavailable.'
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $exitCode = 1
+
+    try {
+        # Codex writes progress information to stderr.
+        # Capture that output without treating it as an immediate
+        # PowerShell terminating error.
+        $prompt |
+            & $codexCommand.Source exec `
+                --sandbox $sandbox `
+                --output-last-message $finalPath `
+                - 2>&1 |
+            ForEach-Object {
+                $_.ToString()
+            } |
+            Tee-Object -FilePath $logPath |
+            Out-Host
+
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    if ($exitCode -ne 0) {
+        throw "$role Codex process failed with exit code $exitCode; see $logPath"
+    }
+
     Assert (Test-Path -LiteralPath $finalPath -PathType Leaf) "Missing $role final response"
     $final = Get-Content -LiteralPath $finalPath -Raw
     Assert ($final.Length -le 262144) "$role final response exceeds the 256 KiB safety limit."
