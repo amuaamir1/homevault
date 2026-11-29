@@ -930,6 +930,12 @@ if ($allowedOwners -notcontains $nextOwner) {
     Fail "Unsupported NEXT_OWNER returned by orchestrator: $nextOwner"
 }
 
+# An interrupted REQUIREMENTS task cannot silently resume into another stage.
+# Do not advance or overwrite its state on a divergent orchestrator handoff.
+if ($ResumeTask -and ($orchestrationStatus -ne 'PASS' -or $nextOwner -cne 'product_requirements')) {
+    Fail 'Requirements resume requires a PASS orchestrator handoff to product_requirements.'
+}
+
 #
 # Convert next owner to controller stage.
 #
